@@ -1,0 +1,353 @@
+1. System Context
+The platform connects multiple user groups and external entities:
+
+Patients (mobile/web)
+
+Doctors (web/mobile)
+
+Admin (web dashboard)
+
+Partners: Pharmacies, Labs, Insurance/TPA, Corporates
+
+External systems: Video SDK, Payment Gateway, SMS/WhatsApp, ABDM (Ayushman Bharat Digital Mission), Google Maps, OCR, Pharmacy/Lab APIs
+
+2. High-Level Architecture Diagram
+text
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                              CLIENT LAYER                                  │
+│  Patient portal | Doctor portal | Admin Dashboard | Partner Portals        │
+└──────────────────────────────────┬──────────────────────────────────────────┘
+                                   │ HTTPS/WSS
+                                   ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                            API GATEWAY LAYER                                │
+│                  API Gateway, JWT, Auth Proxy ,WAF , CDN                             │
+└──────────────────────────────────┬──────────────────────────────────────────┘
+                                   │
+                                   ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                            MICROSERVICES LAYER                             │
+│                                                                             │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐   │
+│  │ Auth Service │  │ User Service │  │Doctor Service│  │Appointment   │   │
+│  └──────────────┘  └──────────────┘  └──────────────┘  └──────────────┘   │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐   │
+│  │Prescription  │  │Consultation  │  │ Pharmacy     │  │ Lab Service  │   │
+│  └──────────────┘  └──────────────┘  └──────────────┘  └──────────────┘   │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐   │
+│  │Payment       │  │Notification  │  │Insurance/    │  │ ABDM         │   │
+│  │Service       │  │Service       │  │Claim         │  │Integration   │   │
+│  └──────────────┘  └──────────────┘  └──────────────┘  └──────────────┘   │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐   │
+│  │Analytics     │  │Partner Mgmt  │  │ Search       │  │ File/Media   │   │
+│  └──────────────┘  └──────────────┘  └──────────────┘  └──────────────┘   │
+└──────────────────────────────────┬──────────────────────────────────────────┘
+                                   │
+                                   ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                        EVENT BUS / MESSAGE BROKER                         │
+│   Kafka / RabbitMQ (Async events, domain events, sagas, outbox pattern)    │
+└──────────────────────────────────┬──────────────────────────────────────────┘
+                                   │
+                                   ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                              DATA LAYER                                    │
+│                                                                             │
+│  PostgreSQL (per-service DB) | Redis (cache/session) | MongoDB (health     │
+│  records, chat) | Elasticsearch (search) | free Storage software(prescriptions│
+│  reports, images)                                                           │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+3. Component Breakdown
+3.1 Client Layer
+Client	                                 Purpose
+Patient App/Web	     Search doctors, book consult, order medicine, book lab, view records, insurance
+Doctor App/Web	        Manage slots, conduct video/chat consult, write e-prescriptions, earnings
+Admin Dashboard	     User/doctor/partner management, compliance, analytics, refunds
+Partner Portals	     Pharmacy order management, lab report upload, insurer claim processing, corporate dashboards
+
+
+3.2 Edge / API Gateway Layer
+CDN: Serve static assets, app shell, images.
+
+WAF: Protect against OWASP Top 10, SQL injection, XSS, DDoS.
+
+API Gateway:
+
+Authentication (JWT validation via Auth Service)
+
+Rate limiting per client/IP
+
+Request routing to microservices
+
+Response aggregation (BFF pattern optional per client)
+
+WebSocket termination for chat/video signaling
+
+
+3.3 Microservices (Domain Services)
+Service	Responsibilities	Key APIs
+Auth Service	       User registration, OTP, login, JWT issuance, refresh tokens, RBAC	             /register, /login, /verify-otp, /token/refresh
+User Service	       Patient profiles, family members, health profile, allergies, records	          /users, /users/{id}/family, /users/{id}/health-profile
+Doctor Service	       Doctor onboarding, KYC, verification, specialties, fees, ratings	                /doctors, /doctors/{id}/slots, /doctors/{id}/verification
+Appointment Service	 Slot management, booking, rescheduling, cancellation, status tracking	          /appointments, /appointments/{id}/cancel, /appointments/{id}/reschedule
+Consultation Service	 Video/audio/chat session management, tokens, recording, notes, follow-up	       /consultations, /consultations/{id}/join, /consultations/{id}/end
+Prescription Service	 E-prescription creation, digital signature, PDF generation, validation	          /prescriptions, /prescriptions/{id}
+Pharmacy Service	    Medicine catalog, search, cart, orders, delivery tracking, refills	             /medicines, /pharmacy/orders, /pharmacy/orders/{id}/track
+Lab Service	Test      catalog, home collection booking, phlebotomist assignment, report upload	       /lab-tests, /lab/orders, /lab/orders/{id}/report
+Payment Service	    Payment orders, gateway integration, wallets, refunds, reconciliation	          /payments/order, /payments/webhook, /payments/refund
+Notification Service	 Push, SMS, WhatsApp, email, in-app notifications, templates	                   /notifications/send, /notifications/preferences
+Insurance/Claim Service	   Policy linking, eligibility checks, OPD claims, reimbursement workflows	    /insurance/policies, /claims, /claims/{id}/status
+ABDM Integration Service	ABHA ID creation/link, HFR/HPR registry, consent manager, health data sharing   	/abdm/abha, /abdm/consents, /abdm/health-records
+Partner Management Service	Pharmacy/lab/hospital/corporate onboarding, SLAs, settlements	             /partners, /partners/{id}/sla, /partners/{id}/settlements
+Search Service	Doctor search (specialty, language, rating), medicine search, lab test search	          /search/doctors, /search/medicines, /search/lab-tests
+Analytics Service	Business metrics, dashboards, reports, event ingestion for BI                      	/analytics/events, /analytics/reports
+File/Media Service	Secure upload/download of reports, prescriptions, images, with signed URLs	        /files/upload, /files/{id}/download
+
+
+3.4 Event Bus / Message Broker
+Use Kafka (preferred for high throughput) or RabbitMQ (simpler).
+
+Topics/Events:
+
+patient.registered
+
+appointment.booked
+
+payment.success
+
+consultation.completed
+
+prescription.created
+
+pharmacy.order.placed
+
+lab.order.placed
+
+lab.report.ready
+
+claim.submitted
+
+notification.send
+
+Patterns:
+
+Outbox pattern to ensure DB transaction and event publishing atomicity.
+
+Saga pattern for distributed transactions (e.g., booking → payment → confirm).
+
+Dead letter queues for failed event processing.
+
+3.5 Data Layer
+Database	Usage	Why
+PostgreSQL (per microservice)	            Users, doctors, appointments, payments, orders, partners	ACID, relational integrity, transactional workflows
+Redis	                                    Session store, OTP cache, rate limiting, slot cache, feature flags	Low latency, TTL, pub/sub
+MongoDB	                                 Health records (unstructured), chat messages, consultation notes, audit logs (if not relational)	Flexible schema, high write volume, document model
+Elasticsearch	                           Doctor search, medicine catalog search, lab test search	Full-text search, faceting, relevance
+Object Storage (S3/GCS)	                  Prescription PDFs, lab reports, user uploads, consultation recordings	Scalable, cheap, secure with signed URLs
+Data Warehouse (e.g., BigQuery/Redshift)	Analytics, BI, reporting	OLAP queries, aggregated data
+Vector DB (optional)                   	AI symptom checker embeddings, doctor recommendation	Similarity search for AI features
+
+
+
+3.6 Caching Strategy
+
+Redis for:
+
+Doctor slots (short TTL, invalidated on booking)
+
+Session/JWT blacklist
+
+Search results (for popular queries)
+
+Medicine/lab catalog (cache aside)
+
+CDN for static content, app shell, images.
+
+
+
+3.7 Security & Compliance
+Encryption:
+
+TLS 1.2+ in transit
+
+AES-256 at rest for PHI (database, S3)
+
+Field-level encryption for sensitive data (Aadhaar, PAN if stored)
+
+Authentication/Authorization:
+
+JWT access token + refresh token rotation
+
+RBAC (Patient, Doctor, Admin, Pharmacy, Lab, Insurer, Corporate)
+
+ABAC for data access (e.g., doctor can only view patient record during active consult)
+
+Consent Management:
+
+Record explicit consent for every consultation, record sharing, ABHA linking
+
+Store consent version, timestamp, IP, purpose (DPDP Act compliance)
+
+Audit Trails:
+
+Every access to PHI logged: who, when, what, why
+
+Prescription audit logs for medical compliance
+
+PCI-DSS:
+
+Card data never touches our servers; use payment gateway tokenization
+
+Data Residency:
+
+All PHI stored in India (DPDP & ABDM requirement)
+
+VAPT regularly.
+
+3.8 Third-Party Integrations
+Integration	Purpose	Protocol
+Agora/Twilio/Zoom	Video/audio consultation	WebRTC/SDK
+Razorpay/PayU/Cashfree	Payment gateway, UPI, cards, netbanking	REST API + Webhooks
+MSG91/Twilio/SendGrid	SMS, WhatsApp, email notifications	REST API
+ABDM APIs	ABHA ID, HFR, HPR, Consent Manager, Health Information Exchange	REST (HMAC signed)
+Google Maps	Phlebotomist tracking, address geocoding	REST/WebSocket
+OCR (e.g., Google Vision, Tesseract)	Prescription/report parsing	REST API
+Pharmacy/Lab Partner APIs	Inventory sync, order placement, report upload	REST, SFTP, webhooks
+Insurance TPA APIs	Policy validation, claim submission, cashless approval	REST, SOAP (legacy)
+4. Key Data Flows
+4.1 Teleconsultation Flow
+Patient searches doctor → Search Service queries Elasticsearch.
+
+Patient selects slot → Appointment Service checks Redis cache (slot availability).
+
+Patient pays → Payment Service creates order with Razorpay.
+
+Razorpay webhook hits Payment Service → payment.success event emitted.
+
+Appointment Service consumes event → marks appointment CONFIRMED, emits appointment.confirmed.
+
+Consultation Service consumes event → generates Agora token, sends notification.
+
+Patient/Doctor join video via token.
+
+Doctor writes e-prescription → Prescription Service validates (RMP, consent, drug rules), signs digitally, stores PDF in S3, emits prescription.created.
+
+Notification Service sends prescription to patient, and if pharmacy order requested, to Pharmacy Service.
+
+4.2 Pharmacy Order Flow
+Patient uploads prescription or selects from e-prescription → OCR parses if needed.
+
+Pharmacy Service validates prescription (Schedule H/H1 requires valid Rx).
+
+Patient adds to cart, selects delivery slot, pays.
+
+Payment success event triggers Pharmacy Service to create order with nearest licensed pharmacy.
+
+Pharmacy partner portal receives order, updates status (packed, shipped, delivered).
+
+Patient tracks via app. Refill reminders scheduled.
+
+4.3 Lab Test Flow
+Patient selects test/package, books home collection slot.
+
+Lab Service assigns phlebotomist (nearest available via Google Maps).
+
+Phlebotomist collects sample, updates status.
+
+Lab partner uploads report PDF → Lab Service stores in S3, emits lab.report.ready.
+
+Patient notified. Option to share report with doctor for interpretation.
+
+4.4 Insurance Claim Flow
+Patient links insurance policy → Insurance Service validates with TPA.
+
+During consultation/order, patient chooses cashless OPD.
+
+Claim submitted to TPA API for pre-auth.
+
+On approval, payment adjusted; on rejection, patient pays.
+
+Claim status tracked; reimbursement workflow if applicable.
+
+5. Non-Functional Requirements
+5.1 Scalability
+Microservices independently scalable.
+
+Stateless services behind load balancer.
+
+Auto-scaling groups based on CPU/memory/queue depth.
+
+Kafka partitions for high throughput.
+
+Database read replicas for read-heavy services.
+
+5.2 Availability
+Target: 99.95% uptime for core services.
+
+Multi-AZ deployment in a single region (India) with cross-region DR.
+
+Graceful degradation: video fallback to audio, then chat; pharmacy/lab can be down while teleconsult works.
+
+5.3 Disaster Recovery
+RPO: 15 minutes (DB backups + S3 cross-region replication).
+
+RTO: 1 hour (failover to DR region).
+
+Regular DR drills.
+
+5.4 Performance
+API p95 < 200ms for non-video endpoints.
+
+Video latency < 300ms.
+
+Search results < 500ms.
+
+Push notification delivery < 5s.
+
+5.5 Observability
+Centralized logging: ELK or Loki.
+
+Metrics: Prometheus + Grafana.
+
+Tracing: Jaeger/Zipkin (OpenTelemetry).
+
+Alerting: PagerDuty/Opsgenie.
+
+6. Deployment Topology
+Cloud: AWS (India region: ap-south-1) or Google Cloud (asia-south1).
+
+Kubernetes (EKS/GKE) for container orchestration.
+
+Namespace per environment (dev, staging, prod).
+
+Service mesh (Istio/Linkerd) for mTLS, traffic management.
+
+CI/CD: GitHub Actions / GitLab CI → build image → push to ECR → deploy via Helm/ArgoCD.
+
+Infrastructure as Code: Terraform.
+
+7. ABDM Integration Deep-Dive (Key for India)
+ABHA ID: Patients can create/link their Ayushman Bharat Health Account. Service calls ABDM sandbox/production APIs with HMAC signing.
+
+HFR (Health Facility Registry): Register your platform as a health facility to get a unique facility ID.
+
+HPR (Health Professional Registry): Doctors can register/get verified and get a professional ID, enabling interoperability.
+
+Consent Manager: Before sharing any health record with ABDM, obtain patient consent via ABDM's consent flow and store consent artifact.
+
+Health Information Exchange (HIE): Allows patients to share their longitudinal health records across providers.
+
+Design implication: ABDM Integration Service must be isolated to handle ABDM API rate limits, retries, and schema mapping.
+
+8. Summary of HLD
+The architecture is a microservices-based, event-driven, API-first platform with:
+
+Clear separation of domains (users, doctors, appointments, pharmacy, lab, payments, insurance, ABDM).
+
+Polyglot persistence suited to each data type.
+
+Strong security, consent, and audit capabilities from the start.
+
+Scalable, resilient, and compliant with Indian healthcare regulations.
