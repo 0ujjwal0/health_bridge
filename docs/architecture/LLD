@@ -1,0 +1,471 @@
+1. Core-Service Overview
+The core-service is a modular monolith (for MVP) inside a single deployable. It exposes REST APIs and consumes/publishes events via outbox pattern.
+
+Internal modules:
+
+Auth module
+
+User module
+
+Doctor module
+
+Appointment module
+
+Consultation module
+
+Prescription module
+
+Consent module
+
+Outbox module (shared)
+
+ABDM integration (future basic)
+
+Tech stack: Node.js (NestJS) or Java Spring Boot. We'll assume NestJS for examples, but concepts are language-agnostic.
+
+2. File Structure for Core-Service
+Based on our monorepo:
+
+text
+services/core-service/
+├── src/
+│   ├── main.ts
+│   ├── app.module.ts
+│   ├── common/
+│   │   ├── guards/
+│   │   │   ├── jwt-auth.guard.ts
+│   │   │   ├── roles.guard.ts
+│   │   ├── interceptors/
+│   │   ├── filters/
+│   │   ├── decorators/
+│   │   └── utils/
+│   ├── modules/
+│   │   ├── auth/
+│   │   │   ├── auth.controller.ts
+│   │   │   ├── auth.service.ts
+│   │   │   ├── dto/
+│   │   │   └── strategies/
+│   │   ├── users/
+│   │   │   ├── users.controller.ts
+│   │   │   ├── users.service.ts
+│   │   │   ├── entities/
+│   │   │   └── dto/
+│   │   ├── doctors/
+│   │   ├── appointments/
+│   │   ├── consultations/
+│   │   ├── prescriptions/
+│   │   ├── consent/
+│   │   └── outbox/
+│   │       ├── outbox.service.ts
+│   │       ├── outbox.processor.ts
+│   │       └── entities/
+│   └── config/
+├── test/
+├── package.json
+├── tsconfig.json
+├── Dockerfile
+└── .env.example
+3. Database Schema (PostgreSQL — Core Service Schema)
+All tables below live in the core schema.
+
+3.1 Users Table
+sql
+CREATE TABLE core.users (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    phone VARCHAR(15) UNIQUE NOT NULL,
+    email VARCHAR(255) UNIQUE,
+    password_hash TEXT, -- if email/password login used
+    full_name VARCHAR(255),
+    date_of_birth DATE,
+    gender VARCHAR(20),
+    blood_group VARCHAR(5),
+    allergies TEXT[],
+    chronic_conditions TEXT[],
+    current_medications TEXT[],
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    is_active BOOLEAN DEFAULT true,
+    deleted_at TIMESTAMPTZ
+);
+3.2 Family Members
+sql
+CREATE TABLE core.family_members (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES core.users(id),
+    full_name VARCHAR(255) NOT NULL,
+    relation VARCHAR(50),
+    date_of_birth DATE,
+    gender VARCHAR(20),
+    blood_group VARCHAR(5),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+3.3 Doctors
+sql
+CREATE TABLE core.doctors (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID UNIQUE REFERENCES core.users(id), -- optional link to user account
+    full_name VARCHAR(255) NOT NULL,
+    medical_reg_no VARCHAR(100) NOT NULL,
+    state_medical_council VARCHAR(100),
+    qualifications TEXT[],
+    specialties UUID[] REFERENCES core.specialties(id),
+    experience_years INT,
+    consultation_fee DECIMAL(10,2),
+    languages VARCHAR(100)[],
+    about TEXT,
+    is_verified BOOLEAN DEFAULT false,
+    verification_status VARCHAR(20) DEFAULT 'PENDING', -- PENDING, APPROVED, REJECTED
+    kyc_documents JSONB, -- store S3 keys
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+3.4 Specialties
+sql
+CREATE TABLE core.specialties (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(100) UNIQUE NOT NULL,
+    display_order INT
+);
+3.5 Doctor Availability Slots
+sql
+CREATE TABLE core.doctor_slots (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    doctor_id UUID NOT NULL REFERENCES core.doctors(id),
+    start_time TIMESTAMPTZ NOT NULL,
+    end_time TIMESTAMPTZ NOT NULL,
+    slot_status VARCHAR(20) NOT NULL DEFAULT 'AVAILABLE', -- AVAILABLE, HELD, BOOKED, BLOCKED
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE(doctor_id, start_time, end_time)
+);
+3.6 Appointments
+sql
+CREATE TABLE core.appointments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    patient_user_id UUID NOT NULL REFERENCES core.users(id),
+    doctor_id UUID NOT NULL REFERENCES core.doctors(id),
+    slot_id UUID NOT NULL REFERENCES core.doctor_slots(id),
+    appointment_time TIMESTAMPTZ NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING_PAYMENT', 
+    -- PENDING_PAYMENT, CONFIRMED, IN_PROGRESS, COMPLETED, CANCELLED, NO_SHOW, RESCHEDULED
+    payment_id UUID, -- link to payment-service order
+    consultation_type VARCHAR(20) NOT NULL DEFAULT 'VIDEO', -- VIDEO, AUDIO, CHAT
+    symptoms TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    cancelled_by VARCHAR(20),
+    cancellation_reason TEXT
+);
+3.7 Consultations
+sql
+CREATE TABLE core.consultations (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    appointment_id UUID NOT NULL REFERENCES core.appointments(id),
+    video_session_id VARCHAR(255),
+    video_token TEXT,
+    chat_room_id VARCHAR(255),
+    started_at TIMESTAMPTZ,
+    ended_at TIMESTAMPTZ,
+    doctor_notes TEXT,
+    status VARCHAR(20) DEFAULT 'NOT_STARTED', -- NOT_STARTED, IN_PROGRESS, COMPLETED, FAILED
+    recording_url TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+3.8 Prescriptions
+sql
+CREATE TABLE core.prescriptions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    consultation_id UUID REFERENCES core.consultations(id),
+    doctor_id UUID NOT NULL REFERENCES core.doctors(id),
+    patient_user_id UUID NOT NULL REFERENCES core.users(id),
+    prescription_date TIMESTAMPTZ NOT NULL DEFAULT now(),
+    status VARCHAR(20) DEFAULT 'ACTIVE', -- ACTIVE, EXPIRED, CANCELLED
+    digital_signature TEXT, -- eSign reference
+    pdf_s3_key TEXT,
+    fhir_resource JSONB, -- FHIR R4 MedicationRequest etc.
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE core.prescription_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    prescription_id UUID NOT NULL REFERENCES core.prescriptions(id),
+    medicine_name VARCHAR(255) NOT NULL,
+    dosage VARCHAR(100),
+    frequency VARCHAR(100),
+    duration VARCHAR(100),
+    instructions TEXT,
+    quantity INT
+);
+3.9 Consent Records
+sql
+CREATE TABLE core.consents (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES core.users(id),
+    purpose VARCHAR(255) NOT NULL, -- e.g., "teleconsultation", "record_sharing", "abha_linking"
+    consent_version VARCHAR(20) NOT NULL,
+    consent_token VARCHAR(255),
+    granted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ,
+    ip_address INET,
+    user_agent TEXT,
+    is_active BOOLEAN DEFAULT true
+);
+3.10 Refresh Tokens
+sql
+CREATE TABLE core.refresh_tokens (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES core.users(id),
+    token_hash VARCHAR(255) UNIQUE NOT NULL,
+    family_id UUID NOT NULL,
+    is_revoked BOOLEAN DEFAULT false,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at TIMESTAMPTZ
+);
+3.11 Outbox Table
+sql
+CREATE TABLE core.outbox (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    aggregate_type VARCHAR(255) NOT NULL,
+    aggregate_id UUID NOT NULL,
+    event_type VARCHAR(255) NOT NULL,
+    payload JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    processed_at TIMESTAMPTZ,
+    status VARCHAR(20) DEFAULT 'PENDING', -- PENDING, PROCESSED, FAILED
+    retry_count INT DEFAULT 0
+);
+4. REST API Contracts (Core-Service)
+All endpoints prefixed with /api/v1. Authentication via Bearer JWT unless noted.
+
+4.1 Auth Endpoints
+Method	Path	Request	Response	Auth
+POST	/auth/register	{ phone, email?, password? }	{ user_id, access_token, refresh_token }	None
+POST	/auth/login	{ phone, otp } or { email, password }	{ access_token, refresh_token }	None
+POST	/auth/verify-otp	{ phone, otp }	{ access_token, refresh_token }	None
+POST	/auth/refresh	{ refresh_token }	{ access_token, refresh_token }	None
+POST	/auth/logout	{ refresh_token }	204	JWT
+4.2 User Endpoints
+Method	Path	Request	Response	Auth
+GET	/users/me	-	User profile	JWT
+PUT	/users/me	{ full_name, date_of_birth, ... }	Updated user	JWT
+GET	/users/me/family	-	List of family members	JWT
+POST	/users/me/family	{ full_name, relation, ... }	Created family member	JWT
+PUT	/users/me/family/{id}	{ ... }	Updated family member	JWT
+DELETE	/users/me/family/{id}	-	204	JWT
+GET	/users/me/health-profile	-	Health profile	JWT
+PUT	/users/me/health-profile	{ allergies, chronic_conditions, ... }	Updated health profile	JWT
+4.3 Doctor Endpoints (Public read + private management)
+Method	Path	Request	Response	Auth
+GET	/doctors	Query: specialty, language, min_fee, max_fee, rating, page, limit	List of doctors with basic info	None
+GET	/doctors/{id}	-	Doctor profile	None
+GET	/doctors/{id}/slots	Query: date	Available slots (AVAILABLE only)	None
+POST	/doctors/register	{ full_name, medical_reg_no, ... }	{ doctor_id }	JWT (doctor role)
+PUT	/doctors/me	Update profile	Updated doctor	JWT (doctor)
+POST	/doctors/me/slots	{ start_time, end_time }	Created slot	JWT (doctor)
+GET	/doctors/me/appointments	Query: status, date	List of appointments	JWT (doctor)
+PUT	/doctors/me/slots/{slot_id}	{ status } (BLOCKED, AVAILABLE)	Updated slot	JWT (doctor)
+4.4 Appointment Endpoints
+Method	Path	Request	Response	Auth
+POST	/appointments	{ doctor_id, slot_id, consultation_type, symptoms }	{ appointment_id, status: PENDING_PAYMENT, payment_order_id }	JWT (patient)
+GET	/appointments/{id}	-	Appointment details	JWT (participant)
+GET	/appointments	Query: role (patient/doctor), status	List of appointments	JWT
+PUT	/appointments/{id}/cancel	{ reason }	Updated appointment (CANCELLED)	JWT (patient/doctor)
+PUT	/appointments/{id}/reschedule	{ new_slot_id }	Updated appointment	JWT (patient)
+GET	/appointments/{id}/consultation	-	Consultation details (if started)	JWT (participant)
+4.5 Consultation Endpoints
+Method	Path	Request	Response	Auth
+POST	/consultations/{appointment_id}/start	-	{ video_token, chat_room_id }	JWT (doctor)
+POST	/consultations/{id}/end	{ notes? }	Updated consultation	JWT (doctor)
+POST	/consultations/{id}/join	-	{ video_token, chat_room_id }	JWT (patient)
+GET	/consultations/{id}	-	Consultation details	JWT (participant)
+4.6 Prescription Endpoints
+Method	Path	Request	Response	Auth
+POST	/prescriptions	{ consultation_id, items: [{ medicine_name, dosage, frequency, duration, instructions, quantity }] }	{ prescription_id, pdf_url }	JWT (doctor)
+GET	/prescriptions/{id}	-	Prescription details + PDF link	JWT (patient/doctor)
+GET	/prescriptions	Query: patient_user_id (doctor), status	List	JWT
+4.7 Consent Endpoints
+Method	Path	Request	Response	Auth
+POST	/consents	{ purpose, consent_version, consent_token? }	{ consent_id }	JWT
+GET	/consents	Query: purpose	List of consents	JWT
+GET	/consents/{id}	-	Consent details	JWT
+5. Key Algorithms & Flows
+5.1 Slot Hold and Appointment Creation
+Goal: Prevent overbooking and provide payment window.
+
+Steps:
+
+Patient selects slot (POST /appointments).
+
+Core-service checks slot status in DB: must be AVAILABLE.
+
+Core-service attempts to update slot status to HELD with a condition WHERE status = 'AVAILABLE'. If update count is 0, slot is already taken; return 409 Conflict.
+
+If successful, set Redis key slot:{slot_id} with TTL 10 minutes, value held.
+
+Create appointment record with status PENDING_PAYMENT and payment order creation request to payment-service (or create order directly if integrated).
+
+Return appointment_id, payment_order_id.
+
+Background job monitors slot hold: if appointment not CONFIRMED within TTL, release slot (set status back to AVAILABLE) and update appointment to CANCELLED (or PENDING_PAYMENT expired).
+
+On payment success (event consumer):
+
+Core-service receives payment.success event with appointment_id.
+
+Verify appointment status is PENDING_PAYMENT.
+
+Update appointment status to CONFIRMED.
+
+Update slot status to BOOKED.
+
+Emit appointment.confirmed event.
+
+On payment failure:
+
+Release slot (set AVAILABLE).
+
+Update appointment status to CANCELLED (reason: payment_failed).
+
+Emit appointment.cancelled.
+
+Redis usage: SET slot:{slot_id} "held" EX 600 NX to atomically set only if not exists. Also use DB conditional update as source of truth.
+
+5.2 Refresh Token Rotation
+Login/Register:
+
+Generate access token (JWT, 15 min expiry).
+
+Generate refresh token (opaque random string).
+
+Hash refresh token (SHA-256) and store in refresh_tokens table with family_id and expires_at (30 days).
+
+Refresh endpoint:
+
+Validate refresh token string and hash it.
+
+Look up by hash; if not found or revoked → 401.
+
+If token is already used (i.e., it's been rotated before), mark entire family as revoked (token theft detected).
+
+Otherwise, revoke the old token (set revoked_at), issue new refresh token (new random string) and store with same family_id.
+
+Return new access token and new refresh token.
+
+Logout:
+
+Revoke the provided refresh token (set revoked_at). Access token remains valid until expiry (15 min).
+
+Password change / security incident:
+
+Revoke all tokens for user (UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = ? AND revoked_at IS NULL).
+
+5.3 Outbox Pattern Implementation
+Publishing:
+
+Inside a DB transaction (e.g., when appointment is confirmed), insert into outbox table with event type, payload.
+
+Commit transaction; outbox row is now durable.
+
+Processing:
+
+A background worker (e.g., cron every 5 seconds) selects rows from outbox where status = 'PENDING' and created_at < now() - interval '5 seconds' (to avoid race with uncommitted transactions).
+
+For each row, call outbox.processor.publish(event) which sends to message broker (SQS/Redis Streams) or directly calls consumer endpoints via HTTP.
+
+On success, mark row as PROCESSED, set processed_at.
+
+On failure, increment retry_count; if max retries exceeded, set status FAILED and log.
+
+Idempotency:
+
+Consumers (including core-service itself when consuming its own events) must store processed event IDs (e.g., in a processed_events table) to avoid duplicate handling.
+
+5.4 Consent Recording
+Before any consultation starts, ensure a consent record exists for purpose='teleconsultation' with is_active=true and not expired.
+
+If not, patient must grant consent (POST /consents).
+
+Consent record includes version, token (if ABDM), IP, user agent.
+
+When doctor accesses patient health record during consultation, check consent validity.
+
+6. Error Handling & Status Codes
+Code	Description
+400	Validation error, invalid input
+401	Unauthorized (invalid/expired token)
+403	Forbidden (insufficient role)
+404	Resource not found
+409	Conflict (slot taken, duplicate request)
+422	Business rule violation (e.g., unverified doctor cannot consult)
+429	Rate limit exceeded
+500	Internal server error
+Standard error response:
+
+json
+{
+  "error": {
+    "code": "SLOT_ALREADY_TAKEN",
+    "message": "The selected slot is no longer available.",
+    "details": {}
+  }
+}
+7. Sequence Diagrams
+7.1 Appointment Booking and Payment Flow
+text
+Patient           Core-Service          Payment-Service       Outbox Worker       Notification
+   |                    |                       |                    |                |
+   | POST /appointments |                       |                    |                |
+   |------------------->|                       |                    |                |
+   |                    | check slot, hold      |                    |                |
+   |                    | create appointment    |                    |                |
+   |                    | PENDING_PAYMENT       |                    |                |
+   |                    |---------------------->| create payment order|                |
+   |                    |<----------------------| order_id           |                |
+   |<-------------------| return appointment_id, payment_order_id |                |
+   |                    |                       |                    |                |
+   |                    |                       | (webhook) payment.success            |
+   |                    |                       |------------------->| (outbox insert) |
+   |                    |                       |                    | poll outbox     |
+   |                    |                       |                    | publish event   |
+   |                    |<------------------------------------------| payment.success |
+   |                    | mark CONFIRMED, BOOK slot                 |                |
+   |                    | insert outbox appointment.confirmed       |                |
+   |                    |                       |                    |                |
+   |                    |                       |                    | poll outbox     |
+   |                    |                       |                    | publish         |
+   |                    |                       |                    |---------------->|
+   |                    |                       |                    | send confirm    |
+7.2 Teleconsultation Flow (Simplified)
+Appointment confirmed → Doctor joins via /consultations/{appointment_id}/start → generates video token.
+
+Patient joins via /consultations/{id}/join using appointment_id.
+
+At end, doctor calls /consultations/{id}/end with notes.
+
+Doctor writes prescription: POST /prescriptions → validates, eSigns, stores PDF, emits event.
+
+8. Security & Compliance Implementation Notes
+JWT: HS256 with secret in Secrets Manager; short expiry.
+
+PHI Access: Every access to user health data is logged in audit table.
+
+Prescription validation: Check doctor is verified (RMP), consent exists, no Schedule X drugs (maintain prohibited list).
+
+eSign: Call eSign provider API (eMudhra) with Aadhaar eKYC or digital signature certificate. Store eSign response token and PDF.
+
+ABDM: Basic ABHA linking: generate ABHA address using ABDM sandbox API. Store ABHA ID in users table.
+
+9. Testing Strategy
+Unit tests: services, controllers, validation.
+
+Integration tests: DB interactions, outbox worker, API.
+
+Contract tests: API request/response schemas.
+
+End-to-end tests: Critical flows (booking, payment webhook, prescription).
+
+Load tests: Slot booking concurrency, refresh token flow.
+

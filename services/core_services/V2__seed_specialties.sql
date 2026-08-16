@@ -1,0 +1,22 @@
+-- Seed common specialties for MVP
+INSERT INTO core.specialties (name, display_order) VALUES
+('General Physician', 1),
+('Pediatrics', 2),
+('Dermatology', 3),
+('Gynecology', 4),
+('Cardiology', 5),
+('Orthopedics', 6),
+('Psychiatry', 7),
+('ENT', 8),
+('Ophthalmology', 9),
+('Dentistry', 10),
+('Neurology', 11),
+('Gastroenterology', 12),
+('Urology', 13),
+('Endocrinology', 14),
+('Pulmonology', 15),
+('Oncology', 16),
+('Rheumatology', 17),
+('Nephrology', 18),
+('Hematology', 19),
+('General Surgery', 20);

@@ -1,0 +1,932 @@
+openapi: 3.0.3
+info:
+  title: Core Service API
+  version: 1.0.0
+  description: Teleconsultation, appointments, prescriptions, consent, user/doctor management.
+
+servers:
+  - url: /api/v1
+
+security:
+  - bearerAuth: []
+
+paths:
+  /auth/register:
+    post:
+      security: []
+      summary: Register with phone
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+
+  /auth/login:
+    post:
+      security: []
+      summary: Login with phone/OTP or email/password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/OtpLoginRequest"
+                - $ref: "#/components/schemas/PasswordLoginRequest"
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+
+  /auth/verify-otp:
+    post:
+      security: []
+      summary: Verify OTP and get tokens
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyOtpRequest"
+      responses:
+        "200":
+          description: Verified
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+
+  /auth/refresh:
+    post:
+      security: []
+      summary: Rotate refresh token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+      responses:
+        "200":
+          description: New tokens
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+
+  /auth/logout:
+    post:
+      summary: Revoke refresh token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+      responses:
+        "204":
+          description: Logged out
+
+  /users/me:
+    get:
+      summary: Get current user profile
+      responses:
+        "200":
+          description: User profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+    put:
+      summary: Update profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserRequest"
+      responses:
+        "200":
+          description: Updated user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+
+  /users/me/family:
+    get:
+      summary: List family members
+      responses:
+        "200":
+          description: List
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/FamilyMember"
+    post:
+      summary: Add family member
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddFamilyMemberRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FamilyMember"
+
+  /users/me/family/{familyMemberId}:
+    parameters:
+      - name: familyMemberId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      summary: Update family member
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddFamilyMemberRequest"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FamilyMember"
+    delete:
+      summary: Delete family member
+      responses:
+        "204":
+          description: Deleted
+
+  /users/me/health-profile:
+    get:
+      summary: Get health profile
+      responses:
+        "200":
+          description: Health profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthProfile"
+    put:
+      summary: Update health profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HealthProfile"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthProfile"
+
+  /doctors:
+    get:
+      security: []
+      summary: Search doctors
+      parameters:
+        - name: specialty
+          in: query
+          schema: { type: string }
+        - name: language
+          in: query
+          schema: { type: string }
+        - name: min_fee
+          in: query
+          schema: { type: number }
+        - name: max_fee
+          in: query
+          schema: { type: number }
+        - name: rating
+          in: query
+          schema: { type: number }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20 }
+      responses:
+        "200":
+          description: List
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DoctorSummary"
+                  total:
+                    type: integer
+
+  /doctors/{doctorId}:
+    parameters:
+      - name: doctorId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      security: []
+      summary: Get doctor profile
+      responses:
+        "200":
+          description: Doctor profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Doctor"
+
+  /doctors/{doctorId}/slots:
+    parameters:
+      - name: doctorId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      security: []
+      summary: Get available slots for a doctor
+      parameters:
+        - name: date
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: Available slots
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Slot"
+
+  /doctors/register:
+    post:
+      summary: Register as doctor
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DoctorRegisterRequest"
+      responses:
+        "201":
+          description: Doctor ID
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  doctor_id: { type: string, format: uuid }
+
+  /doctors/me:
+    get:
+      summary: Get current doctor profile
+      responses:
+        "200":
+          description: Doctor profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Doctor"
+    put:
+      summary: Update doctor profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DoctorRegisterRequest"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Doctor"
+
+  /doctors/me/slots:
+    post:
+      summary: Create availability slot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [start_time, end_time]
+              properties:
+                start_time: { type: string, format: date-time }
+                end_time: { type: string, format: date-time }
+      responses:
+        "201":
+          description: Created slot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Slot"
+    get:
+      summary: List doctor's slots
+      parameters:
+        - name: date
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: Slots
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Slot"
+
+  /doctors/me/appointments:
+    get:
+      summary: List doctor appointments
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string }
+        - name: date
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: Appointments
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Appointment"
+
+  /appointments:
+    post:
+      summary: Book appointment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAppointmentRequest"
+      responses:
+        "201":
+          description: Appointment created with payment details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateAppointmentResponse"
+    get:
+      summary: List user appointments
+      parameters:
+        - name: role
+          in: query
+          schema: { type: string, enum: [patient, doctor] }
+        - name: status
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: List
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Appointment"
+
+  /appointments/{appointmentId}:
+    parameters:
+      - name: appointmentId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      summary: Get appointment details
+      responses:
+        "200":
+          description: Details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Appointment"
+
+  /appointments/{appointmentId}/cancel:
+    put:
+      summary: Cancel appointment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+      responses:
+        "200":
+          description: Cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Appointment"
+
+  /appointments/{appointmentId}/reschedule:
+    put:
+      summary: Reschedule appointment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_slot_id]
+              properties:
+                new_slot_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Rescheduled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Appointment"
+
+  /consultations/{appointmentId}/start:
+    post:
+      summary: Doctor starts consultation
+      parameters:
+        - name: appointmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Consultation started with token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Consultation"
+
+  /consultations/{consultationId}/join:
+    post:
+      summary: Patient joins consultation
+      parameters:
+        - name: consultationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Join details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Consultation"
+
+  /consultations/{consultationId}/end:
+    post:
+      summary: Doctor ends consultation
+      parameters:
+        - name: consultationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                notes: { type: string }
+      responses:
+        "200":
+          description: Ended
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Consultation"
+
+  /consultations/{consultationId}:
+    get:
+      summary: Get consultation details
+      parameters:
+        - name: consultationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Consultation"
+
+  /prescriptions:
+    post:
+      summary: Create prescription (doctor)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePrescriptionRequest"
+      responses:
+        "201":
+          description: Created prescription
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Prescription"
+    get:
+      summary: List prescriptions (doctor/patient)
+      parameters:
+        - name: patient_user_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: List
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Prescription"
+
+  /prescriptions/{prescriptionId}:
+    get:
+      summary: Get prescription by ID
+      parameters:
+        - name: prescriptionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Prescription
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Prescription"
+
+  /consents:
+    post:
+      summary: Record consent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateConsentRequest"
+      responses:
+        "201":
+          description: Consent created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Consent"
+    get:
+      summary: List consents
+      parameters:
+        - name: purpose
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: List
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Consent"
+
+  /consents/{consentId}:
+    get:
+      summary: Get consent
+      parameters:
+        - name: consentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Consent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Consent"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    RegisterRequest:
+      type: object
+      required: [phone]
+      properties:
+        phone:
+          type: string
+          pattern: '^\+?[0-9]{10,15}$'
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+
+    OtpLoginRequest:
+      type: object
+      required: [phone, otp]
+      properties:
+        phone: { type: string }
+        otp: { type: string, minLength: 4, maxLength: 6 }
+
+    PasswordLoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+
+    VerifyOtpRequest:
+      type: object
+      required: [phone, otp]
+      properties:
+        phone: { type: string }
+        otp: { type: string }
+
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token: { type: string }
+
+    AuthResponse:
+      type: object
+      properties:
+        access_token: { type: string }
+        refresh_token: { type: string }
+        expires_in: { type: integer, example: 900 }
+
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        phone: { type: string }
+        email: { type: string, nullable: true }
+        full_name: { type: string }
+        date_of_birth: { type: string, format: date }
+        gender: { type: string }
+        blood_group: { type: string }
+        allergies: { type: array, items: { type: string } }
+        chronic_conditions: { type: array, items: { type: string } }
+        current_medications: { type: array, items: { type: string } }
+
+    UpdateUserRequest:
+      type: object
+      properties:
+        full_name: { type: string }
+        date_of_birth: { type: string, format: date }
+        gender: { type: string }
+        blood_group: { type: string }
+
+    FamilyMember:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        full_name: { type: string }
+        relation: { type: string }
+        date_of_birth: { type: string, format: date }
+        gender: { type: string }
+        blood_group: { type: string }
+
+    AddFamilyMemberRequest:
+      type: object
+      required: [full_name, relation]
+      properties:
+        full_name: { type: string }
+        relation: { type: string }
+        date_of_birth: { type: string, format: date }
+        gender: { type: string }
+        blood_group: { type: string }
+
+    HealthProfile:
+      type: object
+      properties:
+        allergies: { type: array, items: { type: string } }
+        chronic_conditions: { type: array, items: { type: string } }
+        current_medications: { type: array, items: { type: string } }
+
+    DoctorSummary:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        full_name: { type: string }
+        specialties: { type: array, items: { type: string } }
+        experience_years: { type: integer }
+        consultation_fee: { type: number }
+        languages: { type: array, items: { type: string } }
+        rating: { type: number }
+
+    Doctor:
+      allOf:
+        - $ref: "#/components/schemas/DoctorSummary"
+        - type: object
+          properties:
+            medical_reg_no: { type: string }
+            state_medical_council: { type: string }
+            qualifications: { type: array, items: { type: string } }
+            about: { type: string }
+            is_verified: { type: boolean }
+
+    Slot:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        doctor_id: { type: string, format: uuid }
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+        slot_status: { type: string, enum: [AVAILABLE, HELD, BOOKED, BLOCKED] }
+
+    DoctorRegisterRequest:
+      type: object
+      required:
+        [
+          full_name,
+          medical_reg_no,
+          state_medical_council,
+          qualifications,
+          specialties,
+          experience_years,
+          consultation_fee,
+          languages,
+        ]
+      properties:
+        full_name: { type: string }
+        medical_reg_no: { type: string }
+        state_medical_council: { type: string }
+        qualifications: { type: array, items: { type: string } }
+        specialties: { type: array, items: { type: string } }
+        experience_years: { type: integer }
+        consultation_fee: { type: number }
+        languages: { type: array, items: { type: string } }
+        about: { type: string }
+
+    CreateAppointmentRequest:
+      type: object
+      required: [doctor_id, slot_id, consultation_type]
+      properties:
+        doctor_id: { type: string, format: uuid }
+        slot_id: { type: string, format: uuid }
+        consultation_type: { type: string, enum: [VIDEO, AUDIO, CHAT] }
+        symptoms: { type: string }
+
+    CreateAppointmentResponse:
+      type: object
+      properties:
+        appointment_id: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING_PAYMENT] }
+        payment_order_id: { type: string }
+
+    Appointment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        patient_user_id: { type: string, format: uuid }
+        doctor_id: { type: string, format: uuid }
+        slot_id: { type: string, format: uuid }
+        appointment_time: { type: string, format: date-time }
+        status:
+          {
+            type: string,
+            enum:
+              [
+                PENDING_PAYMENT,
+                CONFIRMED,
+                IN_PROGRESS,
+                COMPLETED,
+                CANCELLED,
+                NO_SHOW,
+                RESCHEDULED,
+              ],
+          }
+        consultation_type: { type: string, enum: [VIDEO, AUDIO, CHAT] }
+        symptoms: { type: string }
+
+    Consultation:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        appointment_id: { type: string, format: uuid }
+        video_session_id: { type: string, nullable: true }
+        video_token: { type: string, nullable: true }
+        chat_room_id: { type: string, nullable: true }
+        started_at: { type: string, format: date-time, nullable: true }
+        ended_at: { type: string, format: date-time, nullable: true }
+        doctor_notes: { type: string }
+        status:
+          { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED, FAILED] }
+        recording_url: { type: string, nullable: true }
+
+    CreatePrescriptionRequest:
+      type: object
+      required: [consultation_id, items]
+      properties:
+        consultation_id: { type: string, format: uuid }
+        items:
+          type: array
+          items:
+            type: object
+            required: [medicine_name, dosage, frequency, duration]
+            properties:
+              medicine_name: { type: string }
+              dosage: { type: string }
+              frequency: { type: string }
+              duration: { type: string }
+              instructions: { type: string }
+              quantity: { type: integer }
+
+    Prescription:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        consultation_id: { type: string, format: uuid }
+        doctor_id: { type: string, format: uuid }
+        patient_user_id: { type: string, format: uuid }
+        prescription_date: { type: string, format: date-time }
+        status: { type: string, enum: [ACTIVE, EXPIRED, CANCELLED] }
+        digital_signature: { type: string }
+        pdf_url: { type: string }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              medicine_name: { type: string }
+              dosage: { type: string }
+              frequency: { type: string }
+              duration: { type: string }
+              instructions: { type: string }
+              quantity: { type: integer }
+
+    CreateConsentRequest:
+      type: object
+      required: [purpose, consent_version]
+      properties:
+        purpose: { type: string }
+        consent_version: { type: string }
+        consent_token: { type: string }
+        expires_at: { type: string, format: date-time }
+
+    Consent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        purpose: { type: string }
+        consent_version: { type: string }
+        consent_token: { type: string }
+        granted_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time, nullable: true }
+        is_active: { type: boolean }
