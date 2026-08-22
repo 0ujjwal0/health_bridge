@@ -26,15 +26,16 @@ export class AuthService {
     private jwtService: JwtService,
   ) {}
 
-  // For MVP, we'll use a mock OTP (stored in memory or Redis later)
+  // For MVP, we use an in-memory OTP store. Replace with Redis in production.
   private otpStore = new Map<string, { otp: string; expiresAt: Date }>();
 
   async register(dto: RegisterDto) {
     const existing = await this.userRepository.findOne({
       where: { phone: dto.phone },
     });
-    if (existing)
+    if (existing) {
       throw new BadRequestException("User with this phone already exists");
+    }
 
     let passwordHash: string | undefined;
     if (dto.password) {
@@ -48,13 +49,13 @@ export class AuthService {
     });
     await this.userRepository.save(user);
 
-    // Generate OTP for verification (in real app, send via SMS)
+    // Generate OTP for verification (replace with SMS service later)
     const otp = this.generateOtp();
     this.otpStore.set(dto.phone, {
       otp,
       expiresAt: new Date(Date.now() + 5 * 60 * 1000),
     });
-    console.log(`OTP for ${dto.phone}: ${otp}`); // replace with SMS service later
+    console.log(`OTP for ${dto.phone}: ${otp}`); // TODO: send via SMS
 
     return { userId: user.id, message: "OTP sent" };
   }
@@ -69,7 +70,9 @@ export class AuthService {
     const user = await this.userRepository.findOne({
       where: { phone: dto.phone },
     });
-    if (!user) throw new UnauthorizedException("User not found");
+    if (!user) {
+      throw new UnauthorizedException("User not found");
+    }
 
     return this.generateTokens(user);
   }
@@ -78,17 +81,25 @@ export class AuthService {
     if (dto.phone && dto.otp) {
       return this.verifyOtp({ phone: dto.phone, otp: dto.otp });
     }
+
     if (dto.email && dto.password) {
-      const user = await this.userRepository.findOne({
-        where: { email: dto.email },
-      });
-      if (!user || !user.passwordHash)
+      const user = await this.userRepository
+        .createQueryBuilder("user")
+        .addSelect("user.passwordHash")
+        .where("user.email = :email", { email: dto.email })
+        .getOne();
+
+      if (!user || !user.passwordHash) {
         throw new UnauthorizedException("Invalid credentials");
+      }
+
       const valid = await bcrypt.compare(dto.password, user.passwordHash);
-      if (!valid) throw new UnauthorizedException("Invalid credentials");
+      if (!valid) {
+        throw new UnauthorizedException("Invalid credentials");
+      }
+
       return this.generateTokens(user);
     }
-    throw new BadRequestException("Invalid login method");
   }
 
   async refresh(dto: RefreshTokenDto) {
@@ -96,37 +107,38 @@ export class AuthService {
       .createHash("sha256")
       .update(dto.refreshToken)
       .digest("hex");
+
     const token = await this.refreshTokenRepository.findOne({
       where: { tokenHash },
     });
-    if (!token || token.isRevoked || token.expiresAt < new Date()) {
+
+    if (!token || token.expiresAt < new Date()) {
       throw new UnauthorizedException("Invalid refresh token");
     }
-    // Token reuse detection
-    token.isRevoked = true;
-    token.revokedAt = new Date();
-    await this.refreshTokenRepository.save(token);
 
-    // Revoke entire family if reused
-    const familyTokens = await this.refreshTokenRepository.find({
-      where: { familyId: token.familyId },
-    });
-    const now = new Date();
-    if (
-      familyTokens.some((t) => t.isRevoked && t.revokedAt && t.revokedAt < now)
-    ) {
+    if (token.isRevoked) {
+      // Reuse of revoked token detected → revoke entire token family
       await this.refreshTokenRepository.update(
         { familyId: token.familyId, isRevoked: false },
-        { isRevoked: true, revokedAt: now },
+        { isRevoked: true, revokedAt: new Date() },
       );
       throw new UnauthorizedException("Token family compromised");
     }
 
+    // Valid token: rotate it
+    token.isRevoked = true;
+    token.revokedAt = new Date();
+    await this.refreshTokenRepository.save(token);
+
     const user = await this.userRepository.findOne({
       where: { id: token.userId },
     });
-    if (!user) throw new UnauthorizedException("User not found");
-    return this.generateTokens(user);
+    if (!user) {
+      throw new UnauthorizedException("User not found");
+    }
+
+    // Issue new tokens in the same family
+    return this.generateTokens(user, token.familyId);
   }
 
   async logout(dto: RefreshTokenDto) {
@@ -134,10 +146,12 @@ export class AuthService {
       .createHash("sha256")
       .update(dto.refreshToken)
       .digest("hex");
+
     await this.refreshTokenRepository.update(
       { tokenHash },
       { isRevoked: true, revokedAt: new Date() },
     );
+
     return { message: "Logged out" };
   }
 
@@ -145,12 +159,17 @@ export class AuthService {
     return Math.floor(100000 + Math.random() * 900000).toString();
   }
 
-  private async generateTokens(user: User) {
+  private async generateTokens(user: User, familyId?: string) {
+    const accessTokenExpiresIn = parseInt(
+      process.env.JWT_ACCESS_EXPIRES_IN || "900",
+      10,
+    );
+
     const accessToken = this.jwtService.sign(
       { sub: user.id, phone: user.phone },
       {
-        secret: process.env.JWT_ACCESS_SECRET,
-        expiresIn: process.env.JWT_ACCESS_EXPIRES_IN || "15m",
+        secret: process.env.JWT_ACCESS_SECRET || "dev_access_secret",
+        expiresIn: accessTokenExpiresIn,
       },
     );
 
@@ -159,23 +178,23 @@ export class AuthService {
       .createHash("sha256")
       .update(refreshToken)
       .digest("hex");
-    const familyId = uuidv4();
+    const finalFamilyId = familyId || uuidv4();
     const expiresAt = new Date(
       Date.now() +
-        parseInt(process.env.JWT_REFRESH_EXPIRES_IN || "2592000") * 1000,
+        parseInt(process.env.JWT_REFRESH_EXPIRES_IN || "2592000", 10) * 1000,
     );
 
     await this.refreshTokenRepository.save({
       userId: user.id,
       tokenHash: refreshTokenHash,
-      familyId,
+      familyId: finalFamilyId,
       expiresAt,
     });
 
     return {
       accessToken,
       refreshToken,
-      expiresIn: parseInt(process.env.JWT_ACCESS_EXPIRES_IN || "900"),
+      expiresIn: accessTokenExpiresIn,
     };
   }
 }
